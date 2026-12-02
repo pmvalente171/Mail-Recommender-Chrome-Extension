@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!--
+  A made-up ticket page for trying the assistant outside Gmail.
+  Open it in Chrome as a file (file:///…/dalm-test-ticket.html). In
+  chrome://extensions → the extension's Details, turn on "Allow access to file
+  URLs" (manifest.json matches file:///*dalm-test*). Then click into either
+  reply field: the badge appears at its top-right corner.
+  The ticket text is fictional. "!erro" or "!vazio" in it trigger the mock
+  backend's failure and empty cases when MOCK_BACKEND is on.
+-->
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <title>Pedido #4821 · Teste DALM</title>
+  <style>
+    body { font: 14px/1.5 Arial, sans-serif; margin: 0; background: #f4f4f4; color: #161616; }
+    header { background: #262626; color: #fff; padding: 12px 24px; }
+    nav a { color: #c6c6c6; margin-right: 16px; }
+    main { max-width: 860px; margin: 24px auto; background: #fff; padding: 24px; }
+    .entry { border: 1px solid #e0e0e0; padding: 12px 16px; margin-bottom: 12px; }
+    .entry .meta { color: #6f6f6f; font-size: 12px; }
+    textarea, .rich { width: 100%; box-sizing: border-box; min-height: 220px; font: 14px/1.5 Arial, sans-serif; padding: 10px; border: 1px solid #8d8d8d; }
+    .rich { overflow: auto; max-height: 360px; }
+    .rich p { margin: 0; }
+    section { margin-top: 24px; }
+  </style>
+</head>
+<body>
+  <header><nav><a href="#">Pedidos</a><a href="#">Relatórios</a><a href="#">Definições</a></nav></header>
+  <main>
+    <h1 class="ticket-title">Pedido #4821 · Vagas para 2026/27</h1>
+    <div id="ticket-thread">
+      <article class="entry">
+        <div class="meta"><span class="author">Maria Exemplo</span> · <time>1 dez 2026, 10:12</time></div>
+        <div class="body">Bom dia,<br><br>O meu filho quer candidatar-se à Licenciatura em Análise e Engenharia de Dados.
+          Gostava de saber se o curso abre vagas em 2026/27, quais são as provas de ingresso e quando decorre a 1.ª fase.<br><br>
+          Obrigada,<br>Maria Exemplo</div>
+      </article>
+    </div>
+
+    <section>
+      <h2>Responder (textarea)</h2>
+      <form onsubmit="event.preventDefault(); alert('Enviado (teste)')">
+        <textarea name="response" placeholder="Escreva a resposta…"></textarea>
+        <p><button type="submit">Enviar resposta</button> <button type="button">Guardar rascunho</button></p>
+      </form>
+    </section>
+
+    <section>
+      <h2>Responder (editor rico)</h2>
+      <form onsubmit="event.preventDefault(); alert('Enviado (teste)')">
+        <div class="rich" contenteditable="true"><p><br></p></div>
+        <p><button type="submit">Enviar resposta</button></p>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

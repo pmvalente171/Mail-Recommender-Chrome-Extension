@@ -1,66 +1,535 @@
-// Content script: adds the "Assistente DALM" to Gmail's inline reply box.
+// Content script: adds the "Assistente DALM" to a reply field: Gmail's inline
+// reply box, or a text field on another site (e.g. a ticket system).
 // The spec and the clickable prototype are in docs/handoff/. Everything the
 // assistant draws lives in a shadow root *outside* the reply's editable body,
-// so nothing it renders can become part of the email.
+// so nothing it renders can become part of the reply.
+//
+// Two layers keep the rest of the file independent of the host site:
+// - a *site* (SITES below) says which fields get the assistant, where the
+//   conversation is, how to read it, and which button sends the reply;
+// - an *editor* (richEditor / plainEditor) writes lines into the field and
+//   tracks them: <div>/<p> lines in a contenteditable, text ranges in a
+//   <textarea>.
+// To add a site: add an entry to SITES (selectors only), and add its origin
+// to "matches" in manifest.json (content_scripts and web_accessible_resources).
 
-// --- Gmail thread and reply box ---------------------------------------------
-// Gmail class names (.a3s message body, .gD sender, .g3 date, h2.hP subject)
+// --- Sites --------------------------------------------------------------------
+
+// Gmail. Class names (.a3s message body, .gD sender, .g3 date, h2.hP subject)
 // are obfuscated but have been stable for years. If Gmail changes them, these
 // are the selectors to update.
-
-// The open conversation that contains this reply box, or null if the box is
-// not an inline reply in a thread (e.g. a new message from "Compor").
-function findThreadView(replyBox) {
-  const main = replyBox.closest('[role="main"]')
-  if (!main) return null
-  const hasMessages = [...main.querySelectorAll('.a3s')].some((body) => !replyBox.contains(body))
-  return hasMessages ? main : null
+const GMAIL = {
+  name: 'gmail',
+  hosts: ['mail.google.com'],
+  attach: 'appear', // attach as soon as a reply box shows up
+  fields: 'div[role="textbox"][aria-label]',
+  // The open conversation that contains this reply box, or null if the box is
+  // not an inline reply in a thread (e.g. a new message from "Compor").
+  context(field) {
+    const main = field.closest('[role="main"]')
+    if (!main) return null
+    const hasMessages = [...main.querySelectorAll('.a3s')].some((body) => !field.contains(body))
+    return hasMessages ? main : null
+  },
+  threadId(ctx) {
+    const subject = ctx.querySelector('h2[data-thread-perm-id], h2[data-legacy-thread-id]')
+    if (subject) return subject.dataset.threadPermId || subject.dataset.legacyThreadId
+    // Fallback: the last segment of the URL, e.g. #label/DALM+Examples/KtbxLz…
+    return location.hash.split('/').pop() || ''
+  },
+  // Only expanded messages are read; Gmail does not render the bodies of
+  // collapsed messages, so earlier messages hidden behind a count are skipped.
+  messages(field, ctx) {
+    return [...ctx.querySelectorAll('.a3s')]
+      .filter((body) => !field.contains(body))
+      .map((body) => {
+        const container = body.closest('.adn') || body.parentElement
+        const sender = container.querySelector('.gD')
+        const date = container.querySelector('.g3')
+        return {
+          from: sender ? sender.getAttribute('name') || sender.textContent.trim() : '',
+          email: sender ? sender.getAttribute('email') || '' : '',
+          date: date ? date.getAttribute('title') || date.textContent.trim() : '',
+          // innerText keeps line breaks and skips Gmail's hidden "..." trimmed
+          // quote, which only repeats earlier messages.
+          text: body.innerText.trim()
+        }
+      })
+  },
+  subject: (ctx) => { const s = ctx.querySelector('h2.hP'); return s ? s.textContent.trim() : '' },
+  senders: (ctx) => [...ctx.querySelectorAll('.gD')].map((s) => s.getAttribute('name') || s.textContent.trim()),
+  sendButton(el, field, ctx) {
+    const btn = el.closest('[role="button"][data-tooltip]')
+    if (!btn || !/^(Enviar|Send)\b/.test(btn.getAttribute('data-tooltip') || '')) return null
+    return ctx && ctx.contains(btn) ? btn : null
+  },
+  // Gmail's own signature and quoted text: the assistant's text goes above
+  // them, and the quote is left out of the logged reply.
+  tail: '.gmail_signature, .gmail_signature_prefix, .gmail_quote, .gmail_extra',
+  quote: '.gmail_quote',
+  lineTag: 'div'
 }
 
-function getThreadId(threadView) {
-  const subject = threadView.querySelector('h2[data-thread-perm-id], h2[data-legacy-thread-id]')
-  if (subject) return subject.dataset.threadPermId || subject.dataset.legacyThreadId
-  // Fallback: the last segment of the URL, e.g. #label/DALM+Examples/KtbxLz…
-  return location.hash.split('/').pop() || ''
+// Any other site is described with selectors only (all optional), and gets
+// the generic behaviour for whatever is left out:
+//   hosts     hostnames this entry is for
+//   fields    which fields get the assistant (default: any textarea or
+//             contenteditable at least MIN_FIELD big)
+//   attach    'focus' (default: when the person clicks into the field) or
+//             'appear' (as soon as the field is on the page)
+//   thread    the element holding the conversation (default: <main>, else
+//             the whole page minus the reply field and navigation)
+//   message   one element per message inside `thread` (default: the whole
+//             thread is read as one block of text)
+//   body, sender, date   inside each `message` (default: the message's text,
+//             no sender, no date)
+//   subject   the conversation's title
+//   senders   elements whose text is a sender's name, removed from the text
+//             sent (default: the `sender` elements)
+//   send      the button that sends the reply (default: a submit button in
+//             the field's form, or a button labelled Enviar/Responder/Send…)
+//   tail      in a contenteditable: signature or quoted text to write above
+//   quote     in a contenteditable: quoted text left out of the logged reply
+//   lineTag   in a contenteditable: 'div' or 'p' (default: what the field
+//             already uses)
+//   ticketId  function returning the conversation's ID (default: the URL)
+//   needsThread  false lets the assistant attach where no conversation text
+//             is found (default: true)
+// Example for the ticket website (fill in, then add the host to manifest.json):
+// {
+//   name: 'tickets',
+//   hosts: ['tickets.example.pt'],
+//   fields: 'textarea#response',
+//   thread: '#ticket-thread',
+//   message: '.thread-entry', body: '.thread-body', sender: '.author', date: 'time',
+//   subject: 'h1.ticket-title',
+//   send: 'button[type="submit"].post-reply',
+//   ticketId: () => new URLSearchParams(location.search).get('id')
+// }
+const SITES = [
+  GMAIL
+  // , { name: 'tickets', hosts: ['...'], ... }
+]
+
+const MIN_FIELD = { width: 240, height: 48 }
+const EDITABLE = 'textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'
+const SEND_LABEL = /^\s*(enviar|responder|resposta|send|reply|submeter|submit|publicar|post|guardar e enviar)\b/i
+// Not part of the conversation when the whole page is read.
+const SKIP_IN_THREAD = 'script, style, noscript, template, nav, button, select, option, textarea, input, [aria-hidden="true"], [hidden], [data-dalm-host]'
+const THREAD_MAX_CHARS = 20000
+
+const $ = (root, sel) => sel ? root.querySelector(sel) : null
+const textOf = (el) => el ? (el.getAttribute('title') || el.innerText || el.textContent || '').trim() : ''
+
+// The visible text of `node`, without the reply field, other text fields,
+// buttons, navigation, hidden elements and our own elements. Block elements
+// and <br> become line breaks, like innerText.
+function visibleTextWithout(node, field) {
+  const walk = (n) => {
+    if (n.nodeType === 3) return n.nodeValue.replace(/\s+/g, ' ')
+    if (n.nodeType !== 1 || n === field || n.matches(SKIP_IN_THREAD)) return ''
+    if (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable)) return ''
+    if (n.tagName === 'BR') return '\n'
+    const cs = getComputedStyle(n)
+    if (cs.display === 'none' || cs.visibility === 'hidden') return ''
+    const inner = [...n.childNodes].map(walk).join('')
+    return /^(inline|contents)/.test(cs.display) ? inner : `\n${inner}\n`
+  }
+  return walk(node).replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-// Reads the text of the open thread. Only call this after an explicit click:
-// nothing in the email is read until the person asks for it.
-// Only expanded messages are read; Gmail does not render the bodies of
-// collapsed messages, so earlier messages hidden behind a count are skipped.
-function readThread(replyBox) {
-  const threadView = findThreadView(replyBox)
-  if (!threadView) return null
-
-  const subjectEl = threadView.querySelector('h2.hP')
-  const messages = [...threadView.querySelectorAll('.a3s')]
-    .filter((body) => !replyBox.contains(body))
-    .map((body) => {
-      const container = body.closest('.adn') || body.parentElement
-      const sender = container.querySelector('.gD')
-      const date = container.querySelector('.g3')
-      return {
-        from: sender ? sender.getAttribute('name') || sender.textContent.trim() : '',
-        email: sender ? sender.getAttribute('email') || '' : '',
-        date: date ? date.getAttribute('title') || date.textContent.trim() : '',
-        // innerText keeps line breaks and skips Gmail's hidden "..." trimmed
-        // quote, which only repeats earlier messages.
-        text: body.innerText.trim()
-      }
-    })
-    .filter((message) => message.text)
-
-  const text = messages
-    .map((m) => `De: ${m.from}${m.email ? ` <${m.email}>` : ''}\nData: ${m.date}\n\n${m.text}`)
-    .join('\n\n---\n\n')
-
+function selectorSite(c) {
   return {
-    threadId: getThreadId(threadView),
-    subject: subjectEl ? subjectEl.textContent.trim() : '',
-    messages,
-    text
+    name: c.name || 'generic',
+    hosts: c.hosts || [],
+    attach: c.attach || 'focus',
+    fields: c.fields || EDITABLE,
+    accepts(field) {
+      if (field.closest('[data-dalm-host]') || field.readOnly || field.disabled) return false
+      if (field.tagName !== 'TEXTAREA' && !field.isContentEditable) return false
+      if (c.fields) return true
+      const r = field.getBoundingClientRect()
+      return r.width >= MIN_FIELD.width && r.height >= MIN_FIELD.height
+    },
+    // Called often (every hover over a button looks for the send button), so
+    // the check for conversation text is a rough, cheap one: more text around
+    // the field than in it.
+    context(field) {
+      const ctx = $(document, c.thread) || field.closest('main, [role="main"]') || document.body
+      if (c.needsThread === false || c.message) return ctx
+      const around = (ctx.textContent || '').trim().length - (field.textContent || '').trim().length
+      return around > 20 ? ctx : null
+    },
+    threadId: () => (c.ticketId && c.ticketId()) || `${location.host}${location.pathname}${location.search}${location.hash}`,
+    messages(field, ctx) {
+      if (!c.message) return [{ from: '', email: '', date: '', text: visibleTextWithout(ctx, field).slice(0, THREAD_MAX_CHARS) }]
+      return [...ctx.querySelectorAll(c.message)]
+        .filter((m) => !m.contains(field))
+        .map((m) => ({
+          from: textOf($(m, c.sender)),
+          email: '',
+          date: textOf($(m, c.date)),
+          text: (($(m, c.body) || m).innerText ?? ($(m, c.body) || m).textContent ?? '').trim()
+        }))
+    },
+    subject: (ctx) => textOf($(document, c.subject)),
+    senders: (ctx) => [...(ctx || document).querySelectorAll(c.senders || c.sender || ':not(*)')].map(textOf),
+    sendButton(el, field, ctx) {
+      if (c.send) return el.closest(c.send)
+      const btn = el.closest('button, input[type="submit"], input[type="button"], [role="button"]')
+      if (!btn || btn.closest('[data-dalm-host]')) return null
+      const form = field.closest('form')
+      if (form && btn.form === form && (btn.type === 'submit' || !btn.getAttribute('type'))) return btn
+      const label = btn.value || btn.getAttribute('aria-label') || btn.textContent || ''
+      return SEND_LABEL.test(label) && (!form || form.contains(btn) || (ctx && ctx.contains(btn))) ? btn : null
+    },
+    tail: c.tail || null,
+    quote: c.quote || null,
+    lineTag: c.lineTag || null
   }
 }
+
+const SITE = (() => {
+  const found = SITES.find((s) => s.hosts.includes(location.hostname))
+  if (found === GMAIL) return GMAIL
+  return selectorSite(found || {})
+})()
+
+// The editing host a focus or click landed in, if it is a text field.
+function editableFrom(target) {
+  if (!target || target.nodeType !== 1) return null
+  if (target.tagName === 'TEXTAREA') return target
+  if (!target.isContentEditable) return null
+  let host = target
+  while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement
+  return host
+}
+
+// Reads the conversation around this reply field. Only call this after an
+// explicit click: nothing on the page is read until the person asks for it.
+function readThread(field) {
+  const ctx = SITE.context(field)
+  if (!ctx) return null
+  const messages = SITE.messages(field, ctx).filter((m) => m.text)
+  const text = messages
+    .map((m) => {
+      const head = [m.from && `De: ${m.from}${m.email ? ` <${m.email}>` : ''}`, m.date && `Data: ${m.date}`].filter(Boolean).join('\n')
+      return head ? `${head}\n\n${m.text}` : m.text
+    })
+    .join('\n\n---\n\n')
+  const names = [...new Set([...messages.map((m) => m.from), ...SITE.senders(ctx)].filter(Boolean))]
+  return { threadId: SITE.threadId(ctx) || '', subject: SITE.subject(ctx), messages, names, text }
+}
+
+// --- Editors ------------------------------------------------------------------
+// The rest of the file writes the reply as lines and keeps a handle to each
+// line it wrote. A handle answers like a DOM element: isConnected,
+// textContent (get and set), remove(), getBoundingClientRect(),
+// scrollIntoView(). In a contenteditable the handles *are* the line elements;
+// in a textarea they are text ranges kept in step with every edit.
+// Editor methods:
+//   line(text, before)  writes a line before handle `before` (null: at the end)
+//   prepend(texts)      writes lines at the very top, returns their handles
+//   tail()              the site's signature or quote line, or null
+//   holds(h)            whether handle h is still a line of this field
+//   textBefore(h)       whether there is any text before h (or the end)
+//   dropBlankLines(h)   removes blank lines before h (or the end)
+//   fillMark(h, mark, value)  replaces `mark` inside line h; true if found
+//   hit(h, event)       whether the pointer of a mouse event is over line h
+//   replyText()         the reply as sent, without quoted text
+//   notify()            tells the page the field changed (drafts, frameworks)
+//   sync()              catches up with changes made without input events
+
+function richEditor(field, site) {
+  const tag = site.lineTag || (field.querySelector(':scope > p') ? 'p' : 'div')
+  const isTail = (c) => site.tail && (c.matches(site.tail) || c.querySelector(site.tail))
+  const tail = () => site.tail ? [...field.children].find(isTail) || null : null
+  const before = (anchor) => {
+    const out = []
+    for (const child of field.children) { if (child === anchor) break; out.push(child) }
+    return out
+  }
+  const lineEl = (text) => {
+    const el = document.createElement(tag)
+    if (text) el.textContent = text
+    else el.appendChild(document.createElement('br'))
+    return el
+  }
+  return {
+    kind: 'rich',
+    line(text, anchor) {
+      const el = lineEl(text)
+      field.insertBefore(el, anchor && anchor.parentNode === field ? anchor : null)
+      return el
+    },
+    prepend(texts) {
+      const first = field.firstChild
+      return texts.map((t) => field.insertBefore(lineEl(t), first))
+    },
+    tail,
+    holds: (h) => !!h && h.parentNode === field,
+    textBefore: (anchor) => before(anchor).some((c) => c.textContent.trim()),
+    dropBlankLines(anchor) {
+      for (const c of before(anchor)) if (!c.textContent.trim() && !c.querySelector('img')) c.remove()
+    },
+    fillMark(h, mark, value) {
+      let found = false
+      const walker = document.createTreeWalker(h, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.nodeValue.includes(mark)) { node.nodeValue = node.nodeValue.replace(mark, value); found = true }
+      }
+      return found
+    },
+    hit: (h, e) => h.contains(e.target),
+    replyText() {
+      const lines = []
+      for (const child of field.children) {
+        if (!site.quote) { lines.push(child.innerText ?? child.textContent); continue }
+        if (child.matches(site.quote)) break
+        const quote = child.querySelector(site.quote)
+        if (!quote) { lines.push(child.innerText ?? child.textContent); continue }
+        const copy = child.cloneNode(true)
+        copy.querySelectorAll(site.quote).forEach((q) => q.remove())
+        lines.push(copy.textContent)
+        break
+      }
+      if (!field.children.length) lines.push(field.innerText ?? field.textContent)
+      return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+    },
+    notify: () => field.dispatchEvent(new Event('input', { bubbles: true })),
+    sync() {}
+  }
+}
+
+// A line of a textarea: the range [start, end) of its value, without the line
+// break. Edits are folded in by plainEditor.shift; a line whose text was
+// entirely deleted is no longer alive (isConnected false), like a removed
+// element.
+class TextLine {
+  constructor(ed, start, end) { this.ed = ed; this.start = start; this.end = end; this.alive = true }
+  get isConnected() { this.ed.sync(); return this.alive && this.ed.field.isConnected }
+  get textContent() { return this.isConnected ? this.ed.field.value.slice(this.start, this.end) : '' }
+  set textContent(text) { if (this.isConnected) this.ed.replace(this.start, this.end, String(text)) }
+  get innerText() { return this.textContent }
+  get parentNode() { return this.isConnected ? this.ed.field : null }
+  remove() { this.ed.removeLine(this) }
+  contains() { return false }
+  getBoundingClientRect() { return this.ed.rect(this) }
+  scrollIntoView() { this.ed.reveal(this) }
+}
+
+function plainEditor(field) {
+  // Frameworks (React, Vue…) wrap `value`; the native setter is what makes
+  // their own input handlers see the change.
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+  const lines = new Set()
+  let last = field.value
+
+  // Moves, grows, shrinks or kills each line for a change of [p, oldEnd) of
+  // the old value into [p, newEnd) of the new one.
+  function shift(p, oldEnd, newEnd, inserted) {
+    const delta = newEnd - oldEnd
+    const nl = inserted.includes('\n')
+    for (const h of lines) {
+      if (!h.alive) { lines.delete(h); continue }
+      if (oldEnd === p) { // pure insertion
+        if (p < h.start) { h.start += delta; h.end += delta }
+        else if (p > h.end) continue
+        else if (!nl) h.end += delta // typed inside it or at its edges
+        // New lines pushed in above it ("text\n" at its start). On an empty
+        // line, "\ntext" is a new line after it instead.
+        else if (p === h.start && !(h.start === h.end && inserted[0] === '\n')) { h.start += delta; h.end += delta }
+        else if (p < h.end) h.end += delta // a line break typed inside it
+        continue
+      }
+      if (oldEnd <= h.start) { h.start += delta; h.end += delta; continue }
+      if (p >= h.end) continue
+      if (p >= h.start && oldEnd <= h.end) { h.end += delta; continue } // inside
+      if (p <= h.start && oldEnd >= h.end) { // covers the whole line
+        if (p === h.start && oldEnd === h.end) h.end = newEnd // its text retyped
+        else { h.alive = false; lines.delete(h) }
+        continue
+      }
+      if (p < h.start) { h.start = nl ? newEnd : p; h.end += delta } // overlaps its start
+      else h.end = nl ? p : newEnd // overlaps its end
+    }
+  }
+
+  // What changed between two values, using the caret to place an insertion
+  // or deletion inside repeated text ("aa" → "aaa").
+  function diff(a, b) {
+    const max = Math.min(a.length, b.length)
+    let p = 0
+    while (p < max && a[p] === b[p]) p++
+    let s = 0
+    while (s < max - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++
+    let oldEnd = a.length - s
+    let newEnd = b.length - s
+    const caret = field.selectionStart === field.selectionEnd ? field.selectionStart : -1
+    if (caret >= 0 && (oldEnd === p || newEnd === p)) {
+      const n = Math.abs(b.length - a.length)
+      const q = newEnd === p ? caret : caret - n
+      const ok = q >= 0 && q <= p && (newEnd === p
+        ? a.slice(0, q) === b.slice(0, q) && a.slice(q + n) === b.slice(q)
+        : a.slice(0, q) === b.slice(0, q) && a.slice(q) === b.slice(q + n))
+      if (ok) { oldEnd = q + (oldEnd - p); newEnd = q + (newEnd - p); p = q }
+    }
+    return { p, oldEnd, newEnd, inserted: b.slice(p, newEnd) }
+  }
+
+  function sync() {
+    const now = field.value
+    if (now === last) return
+    const d = diff(last, now)
+    last = now
+    shift(d.p, d.oldEnd, d.newEnd, d.inserted)
+  }
+  field.addEventListener('input', sync)
+
+  // Writes text over [p, oldEnd), keeping the caret and scroll where they were.
+  function replace(p, oldEnd, text) {
+    sync()
+    const v = field.value
+    const next = v.slice(0, p) + text + v.slice(oldEnd)
+    const newEnd = p + text.length
+    const delta = newEnd - oldEnd
+    const map = (x) => x <= p ? x : x >= oldEnd ? x + delta : newEnd
+    const focused = document.activeElement === field
+    const [a, b, top] = [field.selectionStart, field.selectionEnd, field.scrollTop]
+    setValue.call(field, next)
+    last = next
+    shift(p, oldEnd, newEnd, text)
+    if (focused) field.setSelectionRange(map(a), map(b))
+    field.scrollTop = top
+  }
+
+  function add(start, text) {
+    const h = new TextLine(ed, start, start + text.length)
+    lines.add(h)
+    return h
+  }
+
+  // A hidden copy of the textarea, to measure where a line is drawn.
+  let mirror = null
+  function measure(h) {
+    if (!mirror) {
+      mirror = document.createElement('div')
+      mirror.setAttribute('aria-hidden', 'true')
+      document.body.appendChild(mirror)
+    }
+    const cs = getComputedStyle(field)
+    const copy = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'textTransform', 'textIndent',
+      'wordSpacing', 'tabSize', 'direction', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle']
+    for (const k of copy) mirror.style[k] = cs[k]
+    Object.assign(mirror.style, {
+      position: 'absolute', visibility: 'hidden', pointerEvents: 'none', top: '0', left: '-10000px',
+      boxSizing: 'border-box', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', wordWrap: 'break-word', overflow: 'hidden',
+      width: `${field.clientWidth + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth)}px`, height: 'auto'
+    })
+    const v = field.value
+    const span = document.createElement('span')
+    span.textContent = v.slice(h.start, h.end) || '​'
+    mirror.replaceChildren(document.createTextNode(v.slice(0, h.start)), span)
+    const m = mirror.getBoundingClientRect()
+    const s = span.getBoundingClientRect()
+    return { top: s.top - m.top, left: s.left - m.left, width: s.width, height: s.height, cs }
+  }
+
+  const ed = {
+    kind: 'plain',
+    field,
+    sync,
+    replace,
+    line(text, anchor) {
+      sync()
+      text = text.replace(/\n/g, ' ')
+      if (anchor && anchor.alive && lines.has(anchor)) {
+        const at = anchor.start
+        replace(at, at, `${text}\n`)
+        return add(at, text)
+      }
+      // Always a line break first, so the new line is never glued onto the
+      // last one (an empty last line is a line too).
+      const v = field.value
+      const lead = v ? '\n' : ''
+      replace(v.length, v.length, lead + text)
+      return add(v.length + lead.length, text)
+    },
+    prepend(texts) {
+      sync()
+      const clean = texts.map((t) => t.replace(/\n/g, ' '))
+      // Into an empty field, no line break after the last line: it would
+      // leave an extra, untracked empty line.
+      replace(0, 0, clean.join('\n') + (field.value ? '\n' : ''))
+      let at = 0
+      return clean.map((t) => { const h = add(at, t); at += t.length + 1; return h })
+    },
+    tail: () => null,
+    holds: (h) => !!h && h.alive && lines.has(h),
+    textBefore(anchor) {
+      sync()
+      const end = anchor && anchor.alive ? anchor.start : field.value.length
+      return !!field.value.slice(0, end).trim()
+    },
+    dropBlankLines(anchor) {
+      sync()
+      const end = anchor && anchor.alive ? anchor.start : field.value.length
+      if (end && !field.value.slice(0, end).trim()) replace(0, end, '')
+    },
+    fillMark(h, mark, value) {
+      const i = h.textContent.indexOf(mark)
+      if (i < 0) return false
+      replace(h.start + i, h.start + i + mark.length, value)
+      return true
+    },
+    removeLine(h) {
+      sync()
+      if (!h.alive || !lines.has(h)) return
+      const v = field.value
+      if (v[h.end] === '\n') replace(h.start, h.end + 1, '')
+      else if (h.start > 0 && v[h.start - 1] === '\n') replace(h.start - 1, h.end, '')
+      else replace(h.start, h.end, '')
+      h.alive = false
+      lines.delete(h)
+    },
+    // Where line h is on screen, clipped to the textarea's visible inside
+    // (zero height when scrolled out of it).
+    rect(h) {
+      const r = field.getBoundingClientRect()
+      const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
+      if (!h.isConnected || !r.width) return box(0, 0, 0, 0)
+      const m = measure(h)
+      const top = r.top + m.top - field.scrollTop
+      const left = r.left + m.left - field.scrollLeft
+      const inTop = r.top + parseFloat(m.cs.borderTopWidth)
+      const inBottom = r.bottom - parseFloat(m.cs.borderBottomWidth)
+      const t = Math.max(top, inTop)
+      const b = Math.min(top + m.height, inBottom)
+      return box(left, t, m.width, Math.max(0, b - t))
+    },
+    reveal(h) {
+      if (!h.isConnected) return
+      const m = measure(h)
+      if (m.top < field.scrollTop || m.top + m.height > field.scrollTop + field.clientHeight) {
+        field.scrollTop = Math.max(0, m.top - field.clientHeight / 3)
+      }
+      field.scrollIntoView({ block: 'nearest' })
+    },
+    hit(h, e) {
+      if (e.target !== field) return false
+      const r = h.getBoundingClientRect()
+      return r.height > 0 && e.clientY >= r.top && e.clientY <= r.bottom && e.clientX >= r.left - 12 && e.clientX <= field.getBoundingClientRect().right
+    },
+    replyText: () => field.value.replace(/\n{3,}/g, '\n\n').trim(),
+    notify: () => field.dispatchEvent(new Event('input', { bubbles: true })),
+    dispose: () => { if (mirror) mirror.remove(); field.removeEventListener('input', sync) }
+  }
+  return ed
+}
+
+const makeEditor = (field) => field.tagName === 'TEXTAREA' ? plainEditor(field) : richEditor(field, SITE)
+
 
 // --- Personal data ----------------------------------------------------------
 // Removed in the browser before anything leaves it (HANDOFF.md rule 7). The
@@ -121,10 +590,9 @@ async function requestList(replyBox) {
   if (!extensionAlive()) throw new Error('Extension reloaded')
   const thread = readThread(replyBox)
   if (!thread || !thread.text) throw new Error('No thread text')
-  const names = thread.messages.map((m) => m.from).filter(Boolean)
-  const sent = { thread: redact(thread.text, names), ticket: await sha256(thread.threadId) }
+  const sent = { thread: redact(thread.text, thread.names), ticket: await sha256(thread.threadId) }
   const list = await callBackend('dalm:list', sent)
-  return { list, sent, requester: names[0] || '' }
+  return { list, sent, requester: thread.messages.map((m) => m.from).find(Boolean) || '' }
 }
 
 async function requestGenerate(payload) {
@@ -142,8 +610,6 @@ const TEMPLATE = {
   // The line left in the email for a point the person writes themselves.
   slot: (point) => `[Escreva aqui: ${(point.desc || point.title).replace(/\.\s*$/, '')}]`
 }
-// Gmail's own signature and quoted text: the assistant's text goes above them.
-const GMAIL_TAIL = '.gmail_signature, .gmail_signature_prefix, .gmail_quote, .gmail_extra'
 
 // A missing value (BACKEND_SPEC.md §4, REDESIGN_PLAN.md Round 2): the short
 // label goes in the email's brackets, the question heads its card, the type
@@ -194,7 +660,7 @@ const STEP_DELAY_MS = 650
 // Short plain messages for failures (HANDOFF.md open issue 8).
 function errorMessage(err) {
   if (err && err.message === 'No thread text') return 'Não consegui ler o email desta conversa.'
-  if (err && err.message === 'Extension reloaded') return 'A extensão foi atualizada. Recarregue o Gmail para continuar.'
+  if (err && err.message === 'Extension reloaded') return 'A extensão foi atualizada. Recarregue a página para continuar.'
   if (!navigator.onLine) return 'Sem ligação à internet.'
   return 'Não foi possível contactar o assistente.'
 }
@@ -608,6 +1074,8 @@ function closeGuide() {
 
 // --- The assistant attached to one reply box --------------------------------
 function createAssistant(replyBox) {
+  // Writes and tracks the assistant's lines in this field (see Editors).
+  const editor = makeEditor(replyBox)
   const host = document.createElement('div')
   host.dataset.dalmHost = ''
   isolateEvents(host)
@@ -630,12 +1098,12 @@ function createAssistant(replyBox) {
   // same one sent to /list), and their text has the senders' names removed.
   // Reading the thread ID and the senders' names reads nothing of the email.
   let ticket = null
-  const ticketReady = Promise.resolve(findThreadView(replyBox))
-    .then((tv) => tv && sha256(getThreadId(tv)))
+  const ticketReady = Promise.resolve(SITE.context(replyBox))
+    .then((ctx) => ctx && sha256(SITE.threadId(ctx) || ''))
     .then((t) => { ticket = t || null }, () => {})
   const senderNames = () => {
-    const tv = findThreadView(replyBox)
-    return tv ? [...tv.querySelectorAll('.gD')].map((s) => s.getAttribute('name') || s.textContent.trim()).filter(Boolean) : []
+    const ctx = SITE.context(replyBox)
+    return ctx ? SITE.senders(ctx).filter(Boolean) : []
   }
   function log(event, fields, content) {
     const e = logEvent(event, fields, content, content ? senderNames() : [])
@@ -815,7 +1283,7 @@ function createAssistant(replyBox) {
   // …and from the email.
   replyBox.addEventListener('mousemove', (e) => {
     let found = null
-    for (const [id, b] of blocks) if (b.el.isConnected && b.el.contains(e.target)) { found = id; break }
+    for (const [id, b] of blocks) if (b.el.isConnected && editor.hit(b.el, e)) { found = id; break }
     setHover(found)
   })
   replyBox.addEventListener('mouseleave', () => setHover(null))
@@ -1335,13 +1803,6 @@ function createAssistant(replyBox) {
   const norm = (s) => s.replace(/\s+/g, ' ').trim()
   const untouched = (b) => b.el.isConnected && norm(b.el.textContent) === norm(b.rendered)
 
-  function lineDiv(text) {
-    const div = document.createElement('div')
-    if (text) div.textContent = text
-    else div.appendChild(document.createElement('br'))
-    return div
-  }
-
   const placeholder = (point, key) => {
     const need = point.needs.find((n) => n.key === key)
     return `[${need ? need.label : key}]`
@@ -1350,11 +1811,12 @@ function createAssistant(replyBox) {
     .map((s) => s.slot ? (has(s.slot) ? fill(s.slot) : placeholder(point, s.slot)) : (s.text || ''))
     .join('')
 
-  // Gmail's signature or quoted text, or our own sign-off: text goes above it.
+  // The site's signature or quoted text, or our own sign-off: text goes
+  // above it.
   function tailAnchor() {
     const signoff = frame.find((f) => f.signoff && f.el.isConnected)
     if (signoff) return signoff.el
-    return [...replyBox.children].find((c) => c.matches(GMAIL_TAIL) || c.querySelector(GMAIL_TAIL)) || null
+    return editor.tail()
   }
 
   // The next paragraph of a later point, so paragraphs follow the list order.
@@ -1362,43 +1824,25 @@ function createAssistant(replyBox) {
     const ids = S.points.map((p) => p.id)
     for (const id of ids.slice(ids.indexOf(pointId) + 1)) {
       const b = blocks.get(id)
-      if (b && b.el.parentNode === replyBox) return b.el
+      if (b && editor.holds(b.el)) return b.el
     }
     return tailAnchor()
   }
 
-  function hasOwnText() {
-    const tail = tailAnchor()
-    for (const child of replyBox.children) {
-      if (child === tail) break
-      if (child.textContent.trim()) return true
-    }
-    return false
-  }
+  const hasOwnText = () => editor.textBefore(tailAnchor())
 
   // Greeting and sign-off, only when the reply was empty.
   function addFrame() {
     if (frame.length || hasOwnText()) return
-    const signature = [...replyBox.children].some((c) => c.matches(GMAIL_TAIL) || c.querySelector(GMAIL_TAIL))
+    const signature = !!editor.tail()
     const top = [TEMPLATE.greeting(requester), '', TEMPLATE.thanks, '']
     const bottom = signature ? [TEMPLATE.signoff[0]] : TEMPLATE.signoff
     // Gmail starts an empty reply with a blank line; the template replaces it.
-    const tail0 = tailAnchor()
-    for (const child of [...replyBox.children]) {
-      if (child === tail0) break
-      if (!child.textContent.trim() && !child.querySelector('img')) child.remove()
-    }
-    const first = replyBox.firstChild
-    for (const text of top) {
-      const el = lineDiv(text)
-      replyBox.insertBefore(el, first)
-      frame.push({ el, rendered: text })
-    }
+    editor.dropBlankLines(tailAnchor())
+    editor.prepend(top).forEach((el, i) => frame.push({ el, rendered: top[i] }))
     const tail = tailAnchor()
     bottom.forEach((text, i) => {
-      const el = lineDiv(text)
-      replyBox.insertBefore(el, tail)
-      frame.push({ el, rendered: text, signoff: i === 0 })
+      frame.push({ el: editor.line(text, tail), rendered: text, signoff: i === 0 })
     })
   }
 
@@ -1426,12 +1870,10 @@ function createAssistant(replyBox) {
   }
 
   function insertBlock(point, block) {
-    const el = lineDiv(block.rendered)
-    const gap = lineDiv('')
     const next = anchorAfter(point.id)
-    const before = next && next.parentNode === replyBox ? next : null
-    replyBox.insertBefore(el, before)
-    replyBox.insertBefore(gap, before)
+    const before = editor.holds(next) ? next : null
+    const el = editor.line(block.rendered, before)
+    const gap = editor.line('', before)
     blocks.set(point.id, { point, el, gap, placedAt: Date.now(), ...block })
   }
 
@@ -1449,11 +1891,7 @@ function createAssistant(replyBox) {
       // Edited by the person: only fill placeholders still in the text.
       for (const s of b.segments) {
         if (!s.slot || !has(s.slot)) continue
-        const mark = placeholder(point, s.slot)
-        const walker = document.createTreeWalker(b.el, NodeFilter.SHOW_TEXT)
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          if (node.nodeValue.includes(mark)) { node.nodeValue = node.nodeValue.replace(mark, fill(s.slot)); changed = true }
-        }
+        if (editor.fillMark(b.el, placeholder(point, s.slot), fill(s.slot))) changed = true
       }
     }
     if (changed) tellGmail()
@@ -1473,8 +1911,9 @@ function createAssistant(replyBox) {
     tellGmail()
   }
 
-  // Gmail saves the draft on input events, not on DOM changes.
-  const tellGmail = () => replyBox.dispatchEvent(new Event('input', { bubbles: true }))
+  // Gmail saves the draft on input events, not on DOM changes, and
+  // frameworks on other sites only see a textarea change through them.
+  const tellGmail = () => editor.notify()
 
   // Keeps the list in step with the email: a deleted paragraph or slot puts
   // its point back to "to do", and typing in a slot completes the point.
@@ -1638,19 +2077,7 @@ function createAssistant(replyBox) {
 
   // The person's reply as it is sent: their text and Gmail's signature, but
   // not the quoted earlier messages (the backend already has those, redacted).
-  function replyText() {
-    const lines = []
-    for (const child of replyBox.children) {
-      if (child.matches('.gmail_quote')) break
-      const quote = child.querySelector('.gmail_quote')
-      if (!quote) { lines.push(child.innerText); continue }
-      const copy = child.cloneNode(true)
-      copy.querySelectorAll('.gmail_quote').forEach((q) => q.remove())
-      lines.push(copy.textContent)
-      break
-    }
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
-  }
+  const replyText = () => editor.replyText()
 
   // Clicking Enviar (or Ctrl/⌘+Enter in the reply). Logged once per reply,
   // with how much the person changed each of the assistant's paragraphs.
@@ -1804,10 +2231,8 @@ function createAssistant(replyBox) {
   // button is hovered or focused, and nothing stops the click.
   let tip = null
   function sendButtonFrom(el) {
-    const btn = el && el.closest && el.closest('[role="button"][data-tooltip]')
-    if (!btn || !/^(Enviar|Send)\b/.test(btn.getAttribute('data-tooltip') || '')) return null
-    const thread = findThreadView(replyBox)
-    return thread && thread.contains(btn) ? btn : null
+    if (!el || !el.closest || el.closest('[data-dalm-host]')) return null
+    return SITE.sendButton(el, replyBox, SITE.context(replyBox)) || null
   }
   function showTip(btn) {
     const n = pendingInEmail()
@@ -1853,7 +2278,7 @@ function createAssistant(replyBox) {
   // there's no reliable event for it. The poll also catches Gmail hiding the
   // reply (e.g. switching to another conversation) without removing it.
   const cleanupInterval = setInterval(() => {
-    if (replyBox.isConnected) { position(); return }
+    if (replyBox.isConnected) { editor.sync(); position(); return }
     clearTimeout(timer)
     clearInterval(cleanupInterval)
     resizeObserver.disconnect()
@@ -1866,6 +2291,8 @@ function createAssistant(replyBox) {
     document.removeEventListener('click', onSendClick, true)
     document.removeEventListener('keydown', onSendKey, true)
     flushLog()
+    if (editor.dispose) editor.dispose()
+    attached.delete(replyBox)
     if (tip) tip.remove()
     marks.remove()
     host.remove()
@@ -1877,23 +2304,38 @@ function createAssistant(replyBox) {
   else log('bar_shown')
 }
 
-async function attachToReplyBox(replyBox) {
-  if (replyBox.dataset.dalmAttached) return
-  // The assistant lives only in inline replies to an open thread.
-  if (!findThreadView(replyBox)) return
-  replyBox.dataset.dalmAttached = 'true'
+// Fields that already have an assistant. A WeakSet rather than a data
+// attribute, so frameworks that own the field's attributes aren't disturbed.
+const attached = new WeakSet()
+
+async function attachToReplyBox(field) {
+  if (attached.has(field)) return
+  if (SITE.accepts && !SITE.accepts(field)) return
+  // On Gmail, only inline replies to an open thread; elsewhere, only fields
+  // with a conversation around them (see the site's `context`).
+  if (!SITE.context(field)) return
+  attached.add(field)
   injectPageStyles()
   await prefsReady
-  if (replyBox.isConnected) createAssistant(replyBox)
+  if (field.isConnected) createAssistant(field)
+  else attached.delete(field)
 }
 
-// Watch for Gmail reply boxes being added to the DOM
+// Fields get the assistant when they appear (Gmail's reply boxes, or a site
+// with attach: 'appear') or when the person clicks into one (attach: 'focus',
+// the default for other sites, so a page with several text boxes only gets
+// it where the person is writing).
 const observer = new MutationObserver(() => {
   // An orphaned copy (see extensionAlive) stops watching; the fresh copy
-  // that Chrome injects when Gmail is reloaded takes over.
+  // that Chrome injects when the page is reloaded takes over.
   if (!extensionAlive()) { observer.disconnect(); return }
-  document.querySelectorAll('div[role="textbox"][aria-label]')
-    .forEach(attachToReplyBox)
+  if (SITE.attach === 'appear') document.querySelectorAll(SITE.fields).forEach(attachToReplyBox)
 })
-
 observer.observe(document.body, { childList: true, subtree: true })
+if (SITE.attach === 'appear') document.querySelectorAll(SITE.fields).forEach(attachToReplyBox)
+
+document.addEventListener('focusin', (e) => {
+  if (!extensionAlive()) return
+  const field = editableFrom(e.target)
+  if (field && field.matches(SITE.fields)) attachToReplyBox(field)
+}, true)
