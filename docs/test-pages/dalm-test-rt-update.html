@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<!--
+  A made-up copy of the helpdesk's reply page (Request Tracker 5.0.1,
+  Ticket/Update.html?Action=Respond), for trying the assistant locally.
+  Open it in Chrome/Brave as a file. In the extensions page → the extension's
+  Details, turn on "Allow access to file URLs" (manifest.json matches
+  file:///*dalm-test*). Then click into the message box.
+
+  The message box works like RT's default: the textarea is hidden and the
+  message is typed in an iframe with CKEditor 4's classes and RT's placeholder
+  behaviour (a stand-in, not the real CKEditor). Open the page with
+  #textarea at the end of the URL for the plain textarea RT shows when the
+  rich-text editor is turned off in the user's preferences.
+
+  Differences from the real page, on purpose:
+  - The real reply page has no messages. Here the "History" box at the bottom
+    copies the markup of the ticket history (Ticket/Display.html loads it from
+    /Helpers/TicketHistory?id=N: .history-container →
+    .transaction.message → .message-header-value / .messagebody), which is
+    where the messages live on the real site.
+  - Everything in it is fictional. "Update Ticket" doesn't send anything.
+-->
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <title>Update ticket #4821: Pedido de alteração de estatuto académico</title>
+  <style>
+    body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #f5f6f8; color: #212529; }
+    #rt-header-container { background: #fff; border-bottom: 1px solid #dee2e6; padding: 10px 24px; display: flex; align-items: center; gap: 24px; }
+    #logo { font-weight: 700; color: #0b4f8a; }
+    #header h1 { font-size: 20px; font-weight: 400; margin: 0; }
+    #main-navigation { background: #0b4f8a; padding: 0 24px; }
+    #main-navigation a { display: inline-block; color: #fff; padding: 8px 12px; text-decoration: none; }
+    #page-navigation { padding: 6px 24px; background: #e9ecef; }
+    #page-navigation a { margin-right: 14px; color: #0b4f8a; text-decoration: none; }
+    #body { max-width: 1100px; margin: 20px auto; padding: 0 16px; }
+    .card { background: #fff; border: 1px solid #dee2e6; border-radius: 4px; margin-bottom: 16px; }
+    .card-header { padding: 8px 14px; border-bottom: 1px solid #dee2e6; font-weight: 600; background: #f8f9fa; }
+    .card-body { padding: 14px; }
+    .form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .label { width: 140px; text-align: right; color: #495057; flex: none; }
+    .value { flex: 1; }
+    .form-control { width: 100%; box-sizing: border-box; padding: 6px 10px; border: 1px solid #ced4da; border-radius: 4px; font: inherit; background: #fff; }
+    select.form-control { width: auto; min-width: 260px; }
+    .current-value { border: 0; padding-left: 0; }
+    textarea.messagebox { min-height: 300px; resize: vertical; background: #fcc; }
+    .cke { border: 1px solid #ced4da; border-radius: 4px; }
+    .cke_top { padding: 6px 10px; border-bottom: 1px solid #ced4da; background: #f8f9fa; color: #495057; font-size: 13px; }
+    .cke_contents { height: 300px; }
+    .cke_wysiwyg_frame { width: 100%; height: 100%; display: block; background: #fcc; }
+    body.plain-box .cke { display: none; }
+    body:not(.plain-box) textarea.messagebox { display: none; }
+    .dz-message { border: 1px dashed #adb5bd; border-radius: 4px; padding: 14px; text-align: center; color: #6c757d; margin-top: 10px; }
+    .submit { text-align: right; }
+    .btn-primary { width: auto; background: #0b4f8a; color: #fff; border: 0; padding: 8px 18px; cursor: pointer; }
+    .transaction { border-top: 1px solid #e9ecef; padding: 12px 0; }
+    .transaction:first-child { border-top: 0; }
+    .metadata { color: #6c757d; font-size: 13px; margin-bottom: 6px; }
+    .metadata .user { color: #0b4f8a; }
+    .content table { font-size: 13px; margin-bottom: 8px; }
+    .message-header-key { color: #6c757d; padding-right: 8px; }
+    .messagebody { border-left: 3px solid #dee2e6; padding-left: 12px; }
+    .messagebody p { margin: 0 0 8px; }
+    .Ticket-transaction.basics { color: #6c757d; font-size: 13px; }
+    #footer { text-align: center; color: #6c757d; font-size: 12px; padding: 20px; }
+  </style>
+</head>
+<body class="elevator-light sidebyside" id="comp-Ticket-Update">
+<div class="main-container">
+  <div id="rt-header-container">
+    <div id="logo">helpdesk (teste)</div>
+    <div id="header"><h1>Update ticket #4821: Pedido de alteração de estatuto académico</h1></div>
+  </div>
+  <div id="main-navigation"><a href="#">Homepage</a><a href="#">Search</a><a href="#">Reports</a><a href="#">Articles</a><a href="#">Tools</a></div>
+  <div id="page-navigation"><a href="#">Display</a><a href="#">History</a><a href="#">Basics</a><a href="#">People</a><a href="#">Links</a><a href="#">Actions</a></div>
+
+  <div id="body">
+    <form action="#" name="TicketUpdate" method="post" onsubmit="event.preventDefault(); alert('Update Ticket (teste): nada foi enviado.')">
+      <input type="hidden" name="Action" value="Respond">
+      <input type="hidden" name="id" value="4821">
+
+      <div id="ticket-update-metadata">
+        <div class="titlebox card ticket-info-basics">
+          <div class="titlebox-title card-header"><span class="left">Ticket and Transaction</span></div>
+          <div class="card-body">
+            <div class="form-row"><div class="label">Queue:</div><div class="value"><span class="current-value form-control">div.alm.licenciatura</span></div></div>
+            <div class="form-row"><div class="label">Update Type:</div><div class="value">
+              <select class="form-control" name="UpdateType" id="UpdateType">
+                <option value="response" selected>Reply to requestors</option>
+                <option value="private">Comments (Not sent to requestors)</option>
+              </select></div></div>
+            <div class="form-row"><div class="label">Status:</div><div class="value">
+              <select class="form-control" name="Status"><option value="" selected>open (Unchanged)</option><option value="resolved">resolved</option><option value="stalled">stalled</option></select></div></div>
+            <div class="form-row"><div class="label">Owner:</div><div class="value">
+              <select class="form-control" name="Owner"><option value="" selected>Funcionário Teste (Unchanged)</option><option value="17">Nobody in particular</option></select></div></div>
+            <div class="form-row"><div class="label">Worked:</div><div class="value"><input class="form-control" style="width: 80px" name="UpdateTimeWorked" type="text"> minutes</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="ticket-update-message">
+        <div class="titlebox card messagedetails">
+          <div class="titlebox-title card-header"><span class="left">Message</span></div>
+          <div class="card-body">
+            <div class="form-row"><div class="label">One-time Cc:</div><div class="value"><input class="form-control" type="text" id="UpdateCc" name="UpdateCc"></div></div>
+            <div class="form-row"><div class="label">One-time Bcc:</div><div class="value"><input class="form-control" type="text" id="UpdateBcc" name="UpdateBcc"></div></div>
+            <div class="form-row"><div class="label">Subject:</div><div class="value"><input class="form-control" type="text" name="UpdateSubject" value="Pedido de alteração de estatuto académico"></div></div>
+            <div class="form-group">
+              <div class="messagebox-container action-response">
+                <textarea autocomplete="off" class="form-control messagebox richtext" rows="15" name="UpdateContent" id="UpdateContent" placeholder="Type your message here"></textarea>
+                <div id="cke_UpdateContent" class="cke cke_chrome">
+                  <div class="cke_top">B&nbsp;&nbsp;I&nbsp;&nbsp;S&nbsp;&nbsp;·&nbsp;&nbsp;Styles&nbsp;&nbsp;·&nbsp;&nbsp;Source (barra fictícia)</div>
+                  <div class="cke_contents"><iframe class="cke_wysiwyg_frame cke_reset" title="Rich Text Editor, UpdateContent" frameborder="0"></iframe></div>
+                </div>
+              </div>
+            </div>
+            <div class="dropzone" id="attach-dropzone"><div class="dz-default dz-message"><span>Drop files here or click to attach</span></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="submit" id="SubmitTicket">
+        <input type="submit" name="SubmitTicket" value="Update Ticket" class="button btn btn-primary form-control">
+      </div>
+    </form>
+
+    <!-- Not on the real reply page: copied from the ticket history. -->
+    <div class="titlebox card ticket-info-history" style="margin-top: 24px">
+      <div class="titlebox-title card-header"><span class="left">History</span></div>
+      <div class="card-body">
+        <div class="history-container">
+
+          <div class="transaction Ticket-transaction message odd" data-transaction-id="900001">
+            <div class="metadata">
+              <span class="date">2026-11-24&nbsp;09:12:40</span>
+              <span class="description"><span class="user" data-user-id="5001">Rita Exemplo &lt;rita.exemplo@example.com&gt;</span> - Ticket created</span>
+            </div>
+            <div class="content">
+              <table><tbody>
+                <tr><td align="right" class="message-header-key">Subject:</td><td class="message-header-value">Pedido de alteração de estatuto académico</td></tr>
+                <tr><td align="right" class="message-header-key">From:</td><td class="message-header-value">"Rita Exemplo" &lt;rita.exemplo@example.com&gt;</td></tr>
+                <tr><td align="right" class="message-header-key">Date:</td><td class="message-header-value">Tue, 24 Nov 2026 09:12:31 +0000</td></tr>
+                <tr><td align="right" class="message-header-key">To:</td><td class="message-header-value">div.academica@example.com</td></tr>
+              </tbody></table>
+              <div class="messagebody"><div class="message-stanza">
+                <p>Exmos. Senhores,</p>
+                <p>Chamo-me Rita Exemplo, aluna n.º 00000 da Licenciatura em Engenharia Informática. Comecei a trabalhar a tempo inteiro este mês e gostaria de pedir o estatuto de trabalhador-estudante para o ano letivo 2026/27.</p>
+                <p>Que documentos tenho de entregar, e ainda vou a tempo de pedir o estatuto para as avaliações do 1.º semestre?</p>
+                <p>Com os melhores cumprimentos,<br>Rita Exemplo</p>
+              </div></div>
+            </div>
+          </div>
+
+          <div class="transaction Ticket-transaction message even" data-transaction-id="900002">
+            <div class="metadata">
+              <span class="date">2026-11-25&nbsp;14:03:10</span>
+              <span class="description"><span class="user" data-user-id="5002">Funcionário Teste</span> - Correspondence added</span>
+            </div>
+            <div class="content">
+              <table><tbody>
+                <tr><td align="right" class="message-header-key">Subject:</td><td class="message-header-value">Re: Pedido de alteração de estatuto académico</td></tr>
+                <tr><td align="right" class="message-header-key">From:</td><td class="message-header-value">"Funcionário Teste via RT" &lt;div.academica@example.com&gt;</td></tr>
+                <tr><td align="right" class="message-header-key">Date:</td><td class="message-header-value">Wed, 25 Nov 2026 14:03:02 +0000</td></tr>
+              </tbody></table>
+              <div class="messagebody"><div class="message-stanza">
+                <p>Cara estudante, boa tarde.</p>
+                <p>O pedido de estatuto de trabalhador-estudante é feito no portal académico, com uma declaração da entidade empregadora e o comprovativo de inscrição na Segurança Social.</p>
+                <p>Com os melhores cumprimentos,<br>Divisão Académica</p>
+              </div></div>
+            </div>
+          </div>
+
+          <div class="transaction Ticket-transaction message odd" data-transaction-id="900003">
+            <div class="metadata">
+              <span class="date">2026-12-01&nbsp;18:47:55</span>
+              <span class="description"><span class="user" data-user-id="5001">Rita Exemplo &lt;rita.exemplo@example.com&gt;</span> - Correspondence added</span>
+            </div>
+            <div class="content">
+              <table><tbody>
+                <tr><td align="right" class="message-header-key">Subject:</td><td class="message-header-value">Re: Pedido de alteração de estatuto académico</td></tr>
+                <tr><td align="right" class="message-header-key">From:</td><td class="message-header-value">"Rita Exemplo" &lt;rita.exemplo@example.com&gt;</td></tr>
+                <tr><td align="right" class="message-header-key">Date:</td><td class="message-header-value">Tue, 01 Dec 2026 18:47:49 +0000</td></tr>
+              </tbody></table>
+              <div class="messagebody"><div class="message-stanza">
+                <p>Obrigada pela resposta.</p>
+                <p>Já submeti o pedido no portal, mas a minha entidade empregadora só me consegue dar a declaração na próxima semana. Posso entregá-la mais tarde? E o estatuto conta para os exames de recurso de janeiro se só for aprovado depois do início da época?</p>
+                <p>Rita Exemplo</p>
+              </div></div>
+            </div>
+          </div>
+
+          <div class="transaction Ticket-transaction basics even" data-transaction-id="900004">
+            <div class="metadata"><span class="date">2026-12-01&nbsp;18:47:56</span> <span class="description">Status changed from 'resolved' to 'open'</span></div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="footer"><p id="version">RT Version 5.0.1 (página de teste, fictícia)</p></div>
+</div>
+<script>
+  // Like RT: by default the textarea is hidden and the message is typed in a
+  // CKEditor 4 iframe, written by script after the page loads, with RT's
+  // placeholder text inside the body until it is clicked. Open the page with
+  // #textarea for the plain box RT shows when rich text is off.
+  if (location.hash === '#textarea') document.body.classList.add('plain-box')
+  else setTimeout(() => {
+    const frame = document.querySelector('.cke_wysiwyg_frame')
+    const doc = frame.contentDocument
+    doc.open()
+    doc.write('<!DOCTYPE html><html><head><style>body{font:14px/1.5 Arial,sans-serif;margin:20px;color:#212529}.placeholder{color:#999}p{margin:0 0 10px}</style></head>' +
+      '<body contenteditable="true" class="cke_editable cke_editable_themed cke_contents_ltr placeholder">Type your message here</body></html>')
+    doc.close()
+    const body = doc.body
+    body.addEventListener('focus', () => {
+      if (body.classList.contains('placeholder')) { body.innerHTML = '<p><br></p>'; body.classList.remove('placeholder') }
+    })
+    body.addEventListener('blur', () => {
+      if (!body.textContent.trim()) { body.textContent = 'Type your message here'; body.classList.add('placeholder') }
+    })
+  }, 300)
+</script>
+</body>
+</html>

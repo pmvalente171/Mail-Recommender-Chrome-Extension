@@ -9,6 +9,7 @@
         {
             "matches": [
                 "https://mail.google.com/*",
+                "https://helpdesk.fct.unl.pt/*",
                 "file:///*dalm-test*"
             ],
             "js": [
@@ -19,7 +20,7 @@
     "web_accessible_resources": [
         {
             "resources": ["fonts/*.woff2"],
-            "matches": ["https://mail.google.com/*"]
+            "matches": ["https://mail.google.com/*", "https://helpdesk.fct.unl.pt/*"]
         }
     ],
     "background": {

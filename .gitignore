@@ -28,3 +28,9 @@ yarn-error.log*
 /build/config.js
 /build-pc1/
 /build-pc2/
+
+# saved real helpdesk pages (personal data)
+ticket_pages/
+
+# packaged extension (contains build/config.js with the API key)
+/build/*.zip
