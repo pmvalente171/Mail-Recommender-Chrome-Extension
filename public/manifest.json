@@ -9,6 +9,7 @@
         {
             "matches": [
                 "https://mail.google.com/*",
+                "https://helpdesk.fct.unl.pt/*",
                 "file:///*dalm-test*"
             ],
             "js": [
@@ -19,11 +20,12 @@
     "web_accessible_resources": [
         {
             "resources": ["fonts/*.woff2"],
-            "matches": ["https://mail.google.com/*"]
+            "matches": ["https://mail.google.com/*", "https://helpdesk.fct.unl.pt/*"]
         }
     ],
     "background": {
         "service_worker": "ServiceWorker.js",
+        "scripts": ["ServiceWorker.js"],
         "type": "module"
     },
     "action": {
@@ -34,5 +36,12 @@
         "16": "logo192.png",
         "48": "logo192.png",
         "128": "logo192.png"
+    },
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "assistente-dalm@fct.unl.pt",
+            "strict_min_version": "121.0",
+            "data_collection_permissions": { "required": ["personalCommunications", "websiteContent"] }
+        }
     }
 }

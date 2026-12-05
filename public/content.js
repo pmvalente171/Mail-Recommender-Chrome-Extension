@@ -95,6 +95,19 @@ const GMAIL = {
 //   ticketId  function returning the conversation's ID (default: the URL)
 //   needsThread  false lets the assistant attach where no conversation text
 //             is found (default: true)
+//   threadUrl function returning the URL of another page of the same site
+//             that holds the messages, fetched with the person's session
+//             when the reply page has none (only after the click)
+//   skip      inside a message body, elements left out of the text
+//   detect    a selector that picks this entry on any host (e.g. a local
+//             copy of the page opened as a file)
+//   frames    same-origin iframes whose editable body is the reply field
+//             (CKEditor 4's editing area); it gets the assistant as soon as
+//             it is ready, since focus inside an iframe doesn't reach the page
+//   placeholderClass  a class on the field meaning its text is only a
+//             placeholder (cleared before writing)
+//   spacedParagraphs  true if the editor's paragraphs have their own spacing
+//             (CKEditor's <p>): no blank lines are written between them
 // Example for the ticket website (fill in, then add the host to manifest.json):
 // {
 //   name: 'tickets',
@@ -106,10 +119,42 @@ const GMAIL = {
 //   send: 'button[type="submit"].post-reply',
 //   ticketId: () => new URLSearchParams(location.search).get('id')
 // }
-const SITES = [
-  GMAIL
-  // , { name: 'tickets', hosts: ['...'], ... }
-]
+// The helpdesk (Request Tracker 5.0.1). Replies are written on
+// Ticket/Update.html, which shows no messages: they are on
+// the ticket page, and even there RT loads them after the page with
+// jQuery('#delayed_ticket_history').load('/Helpers/TicketHistory?id=N'), so
+// that fragment is what is fetched when the person clicks "Preparar a lista". The message box is a CKEditor 4 iframe (its body, with RT's
+// placeholder text in it until clicked), or the plain textarea RT shows with
+// the rich-text editor turned off in the user's preferences. A transaction
+// can hold more than one .messagebody (text and HTML parts), so all are read.
+// docs/test-pages/dalm-test-rt-update.html is a fictional copy of the reply
+// page, with the messages in the page instead of fetched.
+const rtTicketId = () => new URLSearchParams(location.search).get('id') ||
+  (document.querySelector('form[name="TicketUpdate"] input[name="id"]') || {}).value || ''
+const RT = {
+  name: 'rt',
+  hosts: ['helpdesk.fct.unl.pt'],
+  detect: 'body#comp-Ticket-Update',
+  fields: 'form[name="TicketUpdate"] textarea#UpdateContent',
+  frames: 'form[name="TicketUpdate"] iframe.cke_wysiwyg_frame',
+  placeholderClass: 'placeholder',
+  lineTag: 'p',
+  spacedParagraphs: true,
+  thread: '.history-container',
+  message: '.transaction.message',
+  sender: '.metadata .description .user',
+  date: '.metadata .date',
+  body: '.messagebody',
+  skip: '.message-stanza-folder',
+  subject: '#header h1',
+  send: 'input[name="SubmitTicket"]',
+  ticketId: rtTicketId,
+  threadUrl: () => rtTicketId() && location.protocol.startsWith('http')
+    ? `${location.origin}/Helpers/TicketHistory?id=${encodeURIComponent(rtTicketId())}`
+    : null
+}
+
+const SITES = [GMAIL, RT]
 
 const MIN_FIELD = { width: 240, height: 48 }
 const EDITABLE = 'textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'
@@ -138,7 +183,40 @@ function visibleTextWithout(node, field) {
   return walk(node).replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
+// The text of an element without relying on layout, so it also works on a
+// page fetched with DOMParser (where innerText has no line breaks): block
+// elements and <br> become line breaks, `skip` elements are left out.
+const BLOCK_TAGS = /^(P|DIV|LI|UL|OL|TR|TABLE|BLOCKQUOTE|PRE|H[1-6]|HR|SECTION|ARTICLE|HEADER|FOOTER)$/
+const SKIP_IN_MESSAGE = 'script, style, noscript, template, button, select, option, textarea, input, [data-dalm-host]'
+function plainText(node, skip = SKIP_IN_MESSAGE) {
+  const walk = (n) => {
+    if (n.nodeType === 3) return n.nodeValue.replace(/\s+/g, ' ')
+    if (n.nodeType !== 1 || n.matches(skip)) return ''
+    if (n.tagName === 'BR') return '\n'
+    const inner = [...n.childNodes].map(walk).join('')
+    return BLOCK_TAGS.test(n.tagName) ? `\n${inner}\n` : inner
+  }
+  return walk(node).replace(/ /g, ' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// "Ana Silva" <ana@example.pt> → { name: 'Ana Silva', email: 'ana@example.pt' }
+function splitAddress(text) {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/.exec(text || '')
+  return m ? { name: m[1].trim(), email: m[2].trim() } : { name: (text || '').trim(), email: '' }
+}
+
 function selectorSite(c) {
+  const skip = [SKIP_IN_MESSAGE, c.skip].filter(Boolean).join(', ')
+  // Top-level body elements of a message (a body nested in another is part of it).
+  const bodiesOf = (m) => {
+    if (!c.body) return [m]
+    const all = [...m.querySelectorAll(c.body)].filter((b) => {
+      const up = b.parentElement && b.parentElement.closest(c.body)
+      return !up || !m.contains(up)
+    })
+    return all.length ? all : [m]
+  }
+  let fetched = null // the thread read from c.threadUrl, kept for senders()
   return {
     name: c.name || 'generic',
     hosts: c.hosts || [],
@@ -147,6 +225,10 @@ function selectorSite(c) {
     accepts(field) {
       if (field.closest('[data-dalm-host]') || field.readOnly || field.disabled) return false
       if (field.tagName !== 'TEXTAREA' && !field.isContentEditable) return false
+      // A framed editor's body (see `frames`) is checked where it is found.
+      if (field.ownerDocument !== document) return true
+      // A hidden textarea is one a rich editor replaced (RT's CKEditor).
+      if (field.tagName === 'TEXTAREA' && getComputedStyle(field).display === 'none') return false
       if (c.fields) return true
       const r = field.getBoundingClientRect()
       return r.width >= MIN_FIELD.width && r.height >= MIN_FIELD.height
@@ -161,19 +243,42 @@ function selectorSite(c) {
       return around > 20 ? ctx : null
     },
     threadId: () => (c.ticketId && c.ticketId()) || `${location.host}${location.pathname}${location.search}${location.hash}`,
+    // Where the messages are: `ctx` on this page, or, if it holds none, the
+    // page at c.threadUrl, fetched with the person's session. Only called by
+    // readThread, after the click.
+    async load(field, ctx) {
+      if (!c.message || !c.threadUrl || ctx.querySelector(c.message)) return ctx
+      const url = c.threadUrl()
+      if (!url) return ctx
+      // 'include', not 'same-origin': Firefox runs content-script requests with the
+      // extension's principal, which may not count as the page's own origin.
+      const res = await fetch(url, { credentials: 'include' })
+      if (!res.ok) throw new Error(`Thread page: HTTP ${res.status}`)
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
+      fetched = $(doc, c.thread) || doc.body
+      if (!fetched.querySelector(c.message)) console.warn('[DALM] No messages in', url, '(logged out, or the page changed?)', res.url)
+      return fetched
+    },
     messages(field, ctx) {
       if (!c.message) return [{ from: '', email: '', date: '', text: visibleTextWithout(ctx, field).slice(0, THREAD_MAX_CHARS) }]
       return [...ctx.querySelectorAll(c.message)]
         .filter((m) => !m.contains(field))
-        .map((m) => ({
-          from: textOf($(m, c.sender)),
-          email: '',
-          date: textOf($(m, c.date)),
-          text: (($(m, c.body) || m).innerText ?? ($(m, c.body) || m).textContent ?? '').trim()
-        }))
+        .map((m) => {
+          const who = splitAddress(textOf($(m, c.sender)))
+          return {
+            from: who.name,
+            email: who.email,
+            date: textOf($(m, c.date)).replace(/ /g, ' '),
+            text: bodiesOf(m).map((b) => plainText(b, skip)).filter(Boolean).join('\n\n')
+          }
+        })
     },
     subject: (ctx) => textOf($(document, c.subject)),
-    senders: (ctx) => [...(ctx || document).querySelectorAll(c.senders || c.sender || ':not(*)')].map(textOf),
+    senders(ctx) {
+      const sel = c.senders || c.sender || ':not(*)'
+      const els = [...(ctx || document).querySelectorAll(sel), ...(fetched ? fetched.querySelectorAll(sel) : [])]
+      return els.map((el) => splitAddress(textOf(el)).name)
+    },
     sendButton(el, field, ctx) {
       if (c.send) return el.closest(c.send)
       const btn = el.closest('button, input[type="submit"], input[type="button"], [role="button"]')
@@ -185,12 +290,16 @@ function selectorSite(c) {
     },
     tail: c.tail || null,
     quote: c.quote || null,
-    lineTag: c.lineTag || null
+    lineTag: c.lineTag || null,
+    frames: c.frames || null,
+    placeholderClass: c.placeholderClass || null,
+    spacedParagraphs: !!c.spacedParagraphs
   }
 }
 
 const SITE = (() => {
-  const found = SITES.find((s) => s.hosts.includes(location.hostname))
+  const found = SITES.find((s) => s.hosts.includes(location.hostname)) ||
+    SITES.find((s) => s.detect && document.querySelector(s.detect))
   if (found === GMAIL) return GMAIL
   return selectorSite(found || {})
 })()
@@ -205,11 +314,39 @@ function editableFrom(target) {
   return host
 }
 
+// A field in a same-origin iframe (see the site's `frames`) is the iframe's
+// body. Its rects are relative to the iframe, so pageRect moves them into the
+// page's coordinates; the iframe itself is the box the person sees.
+function frameOf(el) {
+  const doc = el && el.ownerDocument
+  const win = doc && doc.defaultView
+  return win && doc !== document ? win.frameElement : null
+}
+function pageRect(el) {
+  const r = el.getBoundingClientRect()
+  const frame = frameOf(el)
+  if (!frame) return r
+  const f = frame.getBoundingClientRect()
+  const dx = f.left + frame.clientLeft
+  const dy = f.top + frame.clientTop
+  return { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy, width: r.width, height: r.height }
+}
+
+// The editable body of a site's editor iframe, once the editor has set it up.
+function frameBody(iframe) {
+  let doc = null
+  try { doc = iframe.contentDocument } catch (e) { return null } // cross-origin
+  const body = doc && doc.body
+  return body && body.isContentEditable ? body : null
+}
+
 // Reads the conversation around this reply field. Only call this after an
 // explicit click: nothing on the page is read until the person asks for it.
-function readThread(field) {
-  const ctx = SITE.context(field)
-  if (!ctx) return null
+async function readThread(field) {
+  const found = SITE.context(field)
+  if (!found) return null
+  // Some sites keep the messages on another page (see the site's `load`).
+  const ctx = SITE.load ? await SITE.load(field, found) : found
   const messages = SITE.messages(field, ctx).filter((m) => m.text)
   const text = messages
     .map((m) => {
@@ -241,7 +378,16 @@ function readThread(field) {
 //   sync()              catches up with changes made without input events
 
 function richEditor(field, site) {
+  const doc = field.ownerDocument // the iframe's document for a framed editor
   const tag = site.lineTag || (field.querySelector(':scope > p') ? 'p' : 'div')
+  // Some editors (RT's CKEditor) put their placeholder text in the field
+  // itself, marked with a class, until the person clicks in.
+  const showsPlaceholder = () => !!site.placeholderClass && field.classList.contains(site.placeholderClass)
+  const clearPlaceholder = () => {
+    if (!showsPlaceholder()) return
+    field.textContent = ''
+    field.classList.remove(site.placeholderClass)
+  }
   const isTail = (c) => site.tail && (c.matches(site.tail) || c.querySelector(site.tail))
   const tail = () => site.tail ? [...field.children].find(isTail) || null : null
   const before = (anchor) => {
@@ -250,31 +396,37 @@ function richEditor(field, site) {
     return out
   }
   const lineEl = (text) => {
-    const el = document.createElement(tag)
+    const el = doc.createElement(tag)
     if (text) el.textContent = text
-    else el.appendChild(document.createElement('br'))
+    else el.appendChild(doc.createElement('br'))
     return el
   }
   return {
     kind: 'rich',
+    // Whether paragraphs need a blank line between them: not in editors whose
+    // paragraphs have their own spacing (the site's spacedParagraphs).
+    blankLines: !site.spacedParagraphs,
     line(text, anchor) {
+      clearPlaceholder()
       const el = lineEl(text)
       field.insertBefore(el, anchor && anchor.parentNode === field ? anchor : null)
       return el
     },
     prepend(texts) {
+      clearPlaceholder()
       const first = field.firstChild
       return texts.map((t) => field.insertBefore(lineEl(t), first))
     },
     tail,
     holds: (h) => !!h && h.parentNode === field,
-    textBefore: (anchor) => before(anchor).some((c) => c.textContent.trim()),
+    textBefore: (anchor) => !showsPlaceholder() && before(anchor).some((c) => c.textContent.trim()),
     dropBlankLines(anchor) {
+      clearPlaceholder()
       for (const c of before(anchor)) if (!c.textContent.trim() && !c.querySelector('img')) c.remove()
     },
     fillMark(h, mark, value) {
       let found = false
-      const walker = document.createTreeWalker(h, NodeFilter.SHOW_TEXT)
+      const walker = doc.createTreeWalker(h, NodeFilter.SHOW_TEXT)
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         if (node.nodeValue.includes(mark)) { node.nodeValue = node.nodeValue.replace(mark, value); found = true }
       }
@@ -282,6 +434,7 @@ function richEditor(field, site) {
     },
     hit: (h, e) => h.contains(e.target),
     replyText() {
+      if (showsPlaceholder()) return ''
       const lines = []
       for (const child of field.children) {
         if (!site.quote) { lines.push(child.innerText ?? child.textContent); continue }
@@ -438,6 +591,7 @@ function plainEditor(field) {
 
   const ed = {
     kind: 'plain',
+    blankLines: true,
     field,
     sync,
     replace,
@@ -588,7 +742,7 @@ async function callBackend(type, payload) {
 // stays in the browser.
 async function requestList(replyBox) {
   if (!extensionAlive()) throw new Error('Extension reloaded')
-  const thread = readThread(replyBox)
+  const thread = await readThread(replyBox)
   if (!thread || !thread.text) throw new Error('No thread text')
   const sent = { thread: redact(thread.text, thread.names), ticket: await sha256(thread.threadId) }
   const list = await callBackend('dalm:list', sent)
@@ -1154,9 +1308,13 @@ function createAssistant(replyBox) {
     workToken++
   }
 
+  // In a framed editor, the iframe is what sits on the page.
+  const editorFrame = frameOf(replyBox)
+  const boxEl = editorFrame || replyBox
+
   // The conversation scrolls inside a Gmail container, not the page.
   const scroller = (() => {
-    for (let n = replyBox.parentElement; n; n = n.parentElement) {
+    for (let n = boxEl.parentElement; n; n = n.parentElement) {
       if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n
     }
     return null
@@ -1199,7 +1357,7 @@ function createAssistant(replyBox) {
       return
     }
     host.style.removeProperty('left')
-    const r = replyBox.getBoundingClientRect()
+    const r = boxEl.getBoundingClientRect()
     const top = Math.max(r.top, clip.top) + EDGE
     const visible = Math.min(r.bottom, clip.bottom) - top
     if (!r.width || visible < 24) { host.style.display = 'none'; return }
@@ -1234,7 +1392,9 @@ function createAssistant(replyBox) {
   document.body.appendChild(marks)
 
   function drawMarks() {
-    if (!S.hadList || !blocks.size || !replyBox.isConnected || !replyBox.getBoundingClientRect().width) { marks.style.display = 'none'; return }
+    if (!S.hadList || !blocks.size || !replyBox.isConnected || !boxEl.getBoundingClientRect().width) { marks.style.display = 'none'; return }
+    // Text scrolled out of a framed editor is hidden by the iframe.
+    const view = editorFrame ? editorFrame.getBoundingClientRect() : null
     // Clip to the visible part of the conversation, so marks never float over
     // Gmail's header when the reply is scrolled.
     const clip = scroller ? scroller.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
@@ -1242,8 +1402,9 @@ function createAssistant(replyBox) {
     let html = ''
     for (const [id, b] of blocks) {
       if (!b.el.isConnected) continue
-      const r = b.el.getBoundingClientRect()
+      const r = pageRect(b.el)
       if (!r.height) continue
+      if (view && (r.bottom <= view.top || r.top >= view.bottom)) continue
       const top = r.top - clip.top
       const left = r.left - clip.left
       const c = colorOf(id)
@@ -1835,7 +1996,8 @@ function createAssistant(replyBox) {
   function addFrame() {
     if (frame.length || hasOwnText()) return
     const signature = !!editor.tail()
-    const top = [TEMPLATE.greeting(requester), '', TEMPLATE.thanks, '']
+    const spaced = (lines) => editor.blankLines ? lines : lines.filter(Boolean)
+    const top = spaced([TEMPLATE.greeting(requester), '', TEMPLATE.thanks, ''])
     const bottom = signature ? [TEMPLATE.signoff[0]] : TEMPLATE.signoff
     // Gmail starts an empty reply with a blank line; the template replaces it.
     editor.dropBlankLines(tailAnchor())
@@ -1873,7 +2035,7 @@ function createAssistant(replyBox) {
     const next = anchorAfter(point.id)
     const before = editor.holds(next) ? next : null
     const el = editor.line(block.rendered, before)
-    const gap = editor.line('', before)
+    const gap = editor.blankLines ? editor.line('', before) : null
     blocks.set(point.id, { point, el, gap, placedAt: Date.now(), ...block })
   }
 
@@ -1903,7 +2065,7 @@ function createAssistant(replyBox) {
     for (const [id, b] of [...blocks]) {
       if (b.kind === 'slot' && b.el.isConnected && !untouched(b)) continue
       b.el.remove()
-      b.gap.remove()
+      if (b.gap) b.gap.remove()
       blocks.delete(id)
     }
     for (const f of frame) if (untouched(f)) f.el.remove()
@@ -1923,7 +2085,7 @@ function createAssistant(replyBox) {
       const b = blocks.get(p.id)
       if (!b || p.writing) continue
       if (!b.el.isConnected) {
-        if (b.gap.isConnected && !b.gap.textContent.trim()) b.gap.remove()
+        if (b.gap && b.gap.isConnected && !b.gap.textContent.trim()) b.gap.remove()
         blocks.delete(p.id)
         updates[p.id] = b.kind === 'ai' ? { ai: false } : { done: false }
         log('point_undone', { point: p.id, ai: b.kind === 'ai', via: 'deleted', seconds_since_generated: secondsSince(b) })
@@ -2185,7 +2347,7 @@ function createAssistant(replyBox) {
       if (b) {
         if (b.el.isConnected && untouched(b)) {
           b.el.remove()
-          if (b.gap.isConnected && !b.gap.textContent.trim()) b.gap.remove()
+          if (b.gap && b.gap.isConnected && !b.gap.textContent.trim()) b.gap.remove()
         }
         blocks.delete(id)
       }
@@ -2267,18 +2429,28 @@ function createAssistant(replyBox) {
   }
   document.addEventListener('click', onSendClick, true)
   document.addEventListener('keydown', onSendKey, true)
+  // Keys typed in a framed editor stay in the iframe's document.
+  const frameDoc = editorFrame ? replyBox.ownerDocument : null
+  if (frameDoc) frameDoc.addEventListener('keydown', onSendKey, true)
 
-  // Follow the reply as the conversation scrolls or the window resizes.
+  // Follow the reply as the conversation scrolls or the window resizes (and
+  // as the text scrolls inside a framed editor).
   window.addEventListener('scroll', schedulePosition, true)
   window.addEventListener('resize', schedulePosition)
+  if (frameDoc) frameDoc.addEventListener('scroll', schedulePosition, true)
   const resizeObserver = new ResizeObserver(schedulePosition)
   resizeObserver.observe(replyBox)
+  if (editorFrame) resizeObserver.observe(editorFrame)
 
   // Gmail removes the reply box when it's closed or sent; poll for that since
   // there's no reliable event for it. The poll also catches Gmail hiding the
   // reply (e.g. switching to another conversation) without removing it.
+  // A framed editor's body stays connected to its own document even after the
+  // iframe is removed or its document replaced, so check the iframe too.
+  const stillThere = () => replyBox.isConnected &&
+    (!editorFrame || (editorFrame.isConnected && frameBody(editorFrame) === replyBox))
   const cleanupInterval = setInterval(() => {
-    if (replyBox.isConnected) { editor.sync(); position(); return }
+    if (stillThere()) { editor.sync(); position(); return }
     clearTimeout(timer)
     clearInterval(cleanupInterval)
     resizeObserver.disconnect()
@@ -2290,6 +2462,10 @@ function createAssistant(replyBox) {
     document.removeEventListener('focusout', hideTip, true)
     document.removeEventListener('click', onSendClick, true)
     document.removeEventListener('keydown', onSendKey, true)
+    if (frameDoc) {
+      frameDoc.removeEventListener('keydown', onSendKey, true)
+      frameDoc.removeEventListener('scroll', schedulePosition, true)
+    }
     flushLog()
     if (editor.dispose) editor.dispose()
     attached.delete(replyBox)
@@ -2330,9 +2506,24 @@ const observer = new MutationObserver(() => {
   // that Chrome injects when the page is reloaded takes over.
   if (!extensionAlive()) { observer.disconnect(); return }
   if (SITE.attach === 'appear') document.querySelectorAll(SITE.fields).forEach(attachToReplyBox)
+  scanFrames()
 })
 observer.observe(document.body, { childList: true, subtree: true })
 if (SITE.attach === 'appear') document.querySelectorAll(SITE.fields).forEach(attachToReplyBox)
+
+// Editors inside iframes (the site's `frames`) get the assistant as soon as
+// their body is editable: focus inside an iframe doesn't reach this page's
+// listeners. The editor fills the iframe after adding it, and may rebuild it
+// (e.g. after its Source view), which no observer here sees, so this also
+// runs every second.
+function scanFrames() {
+  if (!SITE.frames || !extensionAlive()) return
+  document.querySelectorAll(SITE.frames).forEach((iframe) => {
+    const body = frameBody(iframe)
+    if (body) attachToReplyBox(body)
+  })
+}
+if (SITE.frames) { scanFrames(); setInterval(scanFrames, 1000) }
 
 document.addEventListener('focusin', (e) => {
   if (!extensionAlive()) return
