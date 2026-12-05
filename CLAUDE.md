@@ -82,4 +82,6 @@ Calls take seconds to a minute (backend v0.13 runs Amalia: in-scope `/list` ~15�
 ### Loading the extension
 Point Chrome at the **`build/`** folder (not the repo root). The `public/` folder is source; `build/` is what Chrome loads.
 
+The same `build/` also loads in Firefox (121+; DALM staff use Firefox): `background` lists both `service_worker` (Chrome) and `scripts` (Firefox runs it as an event page), and `browser_specific_settings.gecko` gives the add-on ID (needed for `storage.sync`) and the data-collection declaration. For testing, load `build/manifest.json` in `about:debugging` → "Este Firefox" → "Carregar extra temporário" (removed when Firefox closes). Release Firefox installs only signed add-ons, so staff PCs need a signed `.xpi` (unlisted signing on addons.mozilla.org, which uploads the build, key included, to Mozilla). Chrome shows a harmless warning about the unknown `browser_specific_settings` key.
+
 After reloading the extension, **refresh the Gmail tab** too: the content script already running there is cut off from the extension (`chrome.runtime` goes away). `extensionAlive()` makes that orphaned copy stop quietly (the observer disconnects, and a click shows "A extensão foi atualizada. Recarregue o Gmail para continuar.") instead of throwing errors.

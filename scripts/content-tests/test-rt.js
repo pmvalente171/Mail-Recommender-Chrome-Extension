@@ -120,7 +120,7 @@ const focus = (el) => { el.focus(); el.dispatchEvent(new w.FocusEvent('focusin',
   if (mode === 'remote') {
     eq(fetches.length, 1, 'history fetched once')
     eq(fetches[0] && fetches[0].u, 'https://helpdesk.fct.unl.pt/Helpers/TicketHistory?id=4821', 'fetched the ticket history')
-    eq(fetches[0] && fetches[0].opts.credentials, 'same-origin', 'with the session cookie')
+    eq(fetches[0] && fetches[0].opts.credentials, 'include', 'with the session cookie')
   } else {
     eq(fetches.length, 0, 'local page: messages read from the page')
   }

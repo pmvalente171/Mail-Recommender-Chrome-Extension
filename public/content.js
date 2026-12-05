@@ -250,7 +250,9 @@ function selectorSite(c) {
       if (!c.message || !c.threadUrl || ctx.querySelector(c.message)) return ctx
       const url = c.threadUrl()
       if (!url) return ctx
-      const res = await fetch(url, { credentials: 'same-origin' })
+      // 'include', not 'same-origin': Firefox runs content-script requests with the
+      // extension's principal, which may not count as the page's own origin.
+      const res = await fetch(url, { credentials: 'include' })
       if (!res.ok) throw new Error(`Thread page: HTTP ${res.status}`)
       const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
       fetched = $(doc, c.thread) || doc.body
